@@ -87,6 +87,7 @@ z_agl_dd = z_dd - z_tower
 #%% Main — single pass through lidar files
 
 n_files, n_dd, n_m2 = len(files), len(z_dd), len(heights_m2_all)
+print(f"{n_files} lidar files found")
 
 t_dd          = []
 t_starts, t_ends = [], []
