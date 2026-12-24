@@ -130,6 +130,8 @@ for i, f in enumerate(files):
         # median, since M2 clips Ri at +-10
         ri_win = M2_win.Ri.sel(layer=ri_layer)
         ri_arr[i] = ri_win.median().where(enough(ri_win)).values
+        
+    print(f"{f} loaded")
 
 t_dd = np.array(t_dd)
 Ri = xr.DataArray(ri_arr, dims=['time'], coords={'time': t_dd})
