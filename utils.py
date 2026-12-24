@@ -165,6 +165,7 @@ def lisboa_file(file,config_path,logfile_main,sdate,edate,delete,replace):
                     
                     Output.attrs["x_lidar"]=x_lidar-x0
                     Output.attrs["y_lidar"]=y_lidar-y0
+                    Output.attrs["z_lidar"]=z_lidar-z0
                     Output.attrs['input_source']=os.path.basename(file)
                     
                     #general attributes
@@ -246,7 +247,7 @@ def dual_doppler_reconstruction(Data1:xr.Dataset(),
                 #get spherical coordinates for lidar 1
                 x1=Data1.x-Data1.attrs['x_lidar']
                 y1=Data1.y-Data1.attrs['y_lidar']
-                z1=Data1.z
+                z1=Data1.z-Data1.attrs['z_lidar']
                 r1=(x1**2+y1**2+z1**2)**0.5
                 sin_ele1=(z1/(r1+10**-16)).transpose('x','y','z')
                 cos_ele1=(1-sin_ele1**2)**0.5
@@ -256,7 +257,7 @@ def dual_doppler_reconstruction(Data1:xr.Dataset(),
                 #get spherical coordinates for lidar 2
                 x2=Data2.x-Data2.attrs['x_lidar']
                 y2=Data2.y-Data2.attrs['y_lidar']
-                z2=Data2.z
+                z2=Data2.z-Data2.attrs['z_lidar']
                 r2=(x2**2+y2**2+z2**2)**0.5
                 sin_ele2=(z2/(r2+10**-16)).transpose('x','y','z')
                 cos_ele2=(1-sin_ele2**2)**0.5
@@ -397,6 +398,7 @@ def dual_doppler_error(x_lidar1: float, y_lidar1: float,
         'config_origin_lat': 0,
         'config_origin_lon': 0,
         'config_origin_alt': 0,
+        'z_lidar': 0,
     }
 
     Data1 = xr.Dataset({'rws_avg': forward_rws(x_lidar1, y_lidar1)}, coords=coords)
