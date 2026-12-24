@@ -64,6 +64,7 @@ M2['U'] = -M2.WS * np.sin(np.radians(M2.WD))
 M2['V'] = -M2.WS * np.cos(np.radians(M2.WD))
 
 files = sorted(glob.glob(source_dd))
+assert len(files)>0, "No files found in {source_dd}"
 
 # Lidar origin → tower Cartesian offset; also read native z grid
 ds0        = xr.open_dataset(files[0])
