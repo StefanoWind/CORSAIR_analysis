@@ -22,7 +22,7 @@ plt.close('all')
 
 matplotlib.rcParams['font.family'] = 'serif'
 matplotlib.rcParams['mathtext.fontset'] = 'cm'
-matplotlib.rcParams['font.size'] = 14
+matplotlib.rcParams['font.size'] = 12
 
 #%% Inputs
 source_dd     = os.path.join(cd, 'data/corsair/fc.ddoppler.z01.c1/*.nc')

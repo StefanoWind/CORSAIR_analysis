@@ -14,7 +14,6 @@ import xarray as xr
 from matplotlib import pyplot as plt
 import matplotlib
 import matplotlib.dates as mdates
-from mpl_toolkits.axes_grid1.anchored_artists import AnchoredSizeBar
 import utm
 from scipy.stats import linregress
 import warnings
@@ -37,120 +36,136 @@ else:
 source_m2     = os.path.join(cd, 'data/m2.20260120.20261220.qc.nc')
 source_layout = os.path.join(cd, 'data/CORSAIR_layout.xlsx')
 source_topo   = os.path.join(cd, 'data/FC_topo_v2.nc')
+path_data     = os.path.join(cd, 'data/validate_lidar_M2.nc')   # processed data needed for the plots
+load_data     = False   # True: load path_data and skip the lidar files; False: process and save to path_data
 
 utc_offset = 7    # M2 timestamps are MST = UTC-7
-avg_hours  = 2   # [h] bin width for the vertical profile plot
 max_ci     = 1    # [m s$^{-1}$] maximum bootstrap CI width; wider bins set to NaN
 min_ws     = 2    # [m s$^{-1}$] minimum M2 wind speed for wind direction comparison
 min_samples = 10  # minimum number of valid samples for any average
 heights_plot=[50,80]
 month_ts   = '2026-04'   # month shown in the time series plot
+h_pair     = [50, 80]   # [m] profiles use only scans with valid lidar and M2 at all these heights
+h_sector   = 80   # [m] M2 height of the wind direction used for the sectors
 ri_layer   = '2-50m'   # M2 layer of the bulk Richardson number
 
-#%% Initialization
+#%% Processing
+if not load_data:
+    FC        = pd.read_excel(source_layout, sheet_name='Assets').set_index('Name')
+    lat_tower = float(FC.loc['M2', 'Latitude'])
+    lon_tower = float(FC.loc['M2', 'Longitude'])
 
-FC        = pd.read_excel(source_layout, sheet_name='Assets').set_index('Name')
-lat_tower = float(FC.loc['M2', 'Latitude'])
-lon_tower = float(FC.loc['M2', 'Longitude'])
+    TOPO = xr.open_dataset(source_topo)
 
-TOPO = xr.open_dataset(source_topo)
+    M2 = xr.open_dataset(source_m2).load()
+    M2['time'] = M2.time + np.timedelta64(utc_offset, 'h')
+    heights_m2_all = M2.height.values
 
-M2 = xr.open_dataset(source_m2).load()
-M2['time'] = M2.time + np.timedelta64(utc_offset, 'h')
-heights_m2_all = M2.height.values
+    # Cartesian components for vector-averaging WD over scan windows
+    M2['U'] = -M2.WS * np.sin(np.radians(M2.WD))
+    M2['V'] = -M2.WS * np.cos(np.radians(M2.WD))
 
-# Cartesian components for vector-averaging WD over scan windows
-M2['U'] = -M2.WS * np.sin(np.radians(M2.WD))
-M2['V'] = -M2.WS * np.cos(np.radians(M2.WD))
+    files = sorted(glob.glob(source_dd))
+    assert len(files)>0, "No files found in {source_dd}"
 
-files = sorted(glob.glob(source_dd))
-assert len(files)>0, "No files found in {source_dd}"
+    # Lidar origin → tower Cartesian offset; also read native z grid
+    ds0        = xr.open_dataset(files[0])
+    origin_lat = float(ds0.attrs['origin_lat'])
+    origin_lon = float(ds0.attrs['origin_lon'])
+    x0, y0, *_ = utm.from_latlon(origin_lat, origin_lon)
+    z0          = TOPO.z.interp(x=x0, y=y0).values
+    x_t, y_t, *_ = utm.from_latlon(lat_tower, lon_tower)
+    z_t         = TOPO.z.interp(x=x_t, y=y_t).values
+    x_tower     = x_t - x0
+    y_tower     = y_t - y0
+    z_tower     = z_t - z0
+    print(f"{'M2'} local coords: x={x_tower:.1f} m, y={y_tower:.1f} m, z={z_tower:.1f} m")
 
-# Lidar origin → tower Cartesian offset; also read native z grid
-ds0        = xr.open_dataset(files[0])
-origin_lat = float(ds0.attrs['origin_lat'])
-origin_lon = float(ds0.attrs['origin_lon'])
-x0, y0, *_ = utm.from_latlon(origin_lat, origin_lon)
-z0          = TOPO.z.interp(x=x0, y=y0).values
-x_t, y_t, *_ = utm.from_latlon(lat_tower, lon_tower)
-z_t         = TOPO.z.interp(x=x_t, y=y_t).values
-x_tower     = x_t - x0
-y_tower     = y_t - y0
-z_tower     = z_t - z0
-print(f"{'M2'} local coords: x={x_tower:.1f} m, y={y_tower:.1f} m, z={z_tower:.1f} m")
+    #DD height
+    z_dd     = ds0.z.values
+    ds0.close()
+    z_agl_dd = z_dd - z_tower
 
-#DD height
-z_dd     = ds0.z.values
-ds0.close()
-z_agl_dd = z_dd - z_tower
+    # Single pass through lidar files
 
-#%% Main — single pass through lidar files
+    n_files, n_dd, n_m2 = len(files), len(z_dd), len(heights_m2_all)
+    print(f"{n_files} lidar files found")
 
-n_files, n_dd, n_m2 = len(files), len(z_dd), len(heights_m2_all)
-print(f"{n_files} lidar files found")
+    t_dd          = []
+    t_starts, t_ends = [], []
+    ws_dd_arr        = np.full((n_files, n_dd),  np.nan)
+    wd_dd_arr        = np.full((n_files, n_dd),  np.nan)
+    ws_dd_interp_arr = np.full((n_files, n_m2), np.nan)
+    wd_dd_interp_arr = np.full((n_files, n_m2), np.nan)
+    ws_m2_arr        = np.full((n_files, n_m2), np.nan)
+    wd_m2_arr        = np.full((n_files, n_m2), np.nan)
+    ri_arr           = np.full(n_files, np.nan)
 
-t_dd          = []
-t_starts, t_ends = [], []
-ws_dd_arr        = np.full((n_files, n_dd),  np.nan)
-wd_dd_arr        = np.full((n_files, n_dd),  np.nan)
-ws_dd_interp_arr = np.full((n_files, n_m2), np.nan)
-wd_dd_interp_arr = np.full((n_files, n_m2), np.nan)
-ws_m2_arr        = np.full((n_files, n_m2), np.nan)
-wd_m2_arr        = np.full((n_files, n_m2), np.nan)
-ri_arr           = np.full(n_files, np.nan)
+    for i, f in enumerate(files):
+        ds      = xr.open_dataset(f)
+        t_start = pd.Timestamp(ds.attrs['start_time'])
+        t_end   = pd.Timestamp(ds.attrs['end_time'])
+        t_dd.append(t_start + (t_end - t_start) / 2)
+        t_starts.append(t_start)
+        t_ends.append(t_end)
 
-for i, f in enumerate(files):
-    ds      = xr.open_dataset(f)
-    t_start = pd.Timestamp(ds.attrs['start_time'])
-    t_end   = pd.Timestamp(ds.attrs['end_time'])
-    t_dd.append(t_start + (t_end - t_start) / 2)
-    t_starts.append(t_start)
-    t_ends.append(t_end)
+        U_xy = ds['U'].interp(x=float(x_tower), y=float(y_tower), method='linear')
+        V_xy = ds['V'].interp(x=float(x_tower), y=float(y_tower), method='linear')
+        ds.close()
 
-    U_xy = ds['U'].interp(x=float(x_tower), y=float(y_tower), method='linear')
-    V_xy = ds['V'].interp(x=float(x_tower), y=float(y_tower), method='linear')
-    ds.close()
+        # Native lidar z levels
+        ws_dd_arr[i] = np.sqrt(U_xy.values**2 + V_xy.values**2)
+        wd_dd_arr[i] = (270 - np.degrees(np.arctan2(V_xy.values, U_xy.values))) % 360
 
-    # Native lidar z levels
-    ws_dd_arr[i] = np.sqrt(U_xy.values**2 + V_xy.values**2)
-    wd_dd_arr[i] = (270 - np.degrees(np.arctan2(V_xy.values, U_xy.values))) % 360
+        # Interpolated at all M2 heights
+        U_m2 = U_xy.interp(z=heights_m2_all + z_tower, method='linear').values
+        V_m2 = V_xy.interp(z=heights_m2_all + z_tower, method='linear').values
+        ws_dd_interp_arr[i] = np.sqrt(U_m2**2 + V_m2**2)
+        wd_dd_interp_arr[i] = (270 - np.degrees(np.arctan2(V_m2, U_m2))) % 360
 
-    # Interpolated at all M2 heights
-    U_m2 = U_xy.interp(z=heights_m2_all + z_tower, method='linear').values
-    V_m2 = V_xy.interp(z=heights_m2_all + z_tower, method='linear').values
-    ws_dd_interp_arr[i] = np.sqrt(U_m2**2 + V_m2**2)
-    wd_dd_interp_arr[i] = (270 - np.degrees(np.arctan2(V_m2, U_m2))) % 360
+        # M2 averaged over scan window (vector average for WD)
+        M2_win = M2.sel(time=slice(t_start, t_end))
+        if M2_win.time.size > 0:
+            enough = lambda da: da.count('time') >= min_samples
+            ws_m2_arr[i] = M2_win.WS.mean('time').where(enough(M2_win.WS)).values
+            wd_m2_arr[i] = ((270 - np.degrees(np.arctan2(M2_win.V.mean('time'), M2_win.U.mean('time')))) % 360).where(enough(M2_win.U)).values
 
-    # M2 averaged over scan window (vector average for WD)
-    M2_win = M2.sel(time=slice(t_start, t_end))
-    if M2_win.time.size > 0:
-        enough = lambda da: da.count('time') >= min_samples
-        ws_m2_arr[i] = M2_win.WS.mean('time').where(enough(M2_win.WS)).values
-        wd_m2_arr[i] = ((270 - np.degrees(np.arctan2(M2_win.V.mean('time'), M2_win.U.mean('time')))) % 360).where(enough(M2_win.U)).values
-
-        # median, since M2 clips Ri at +-10
-        ri_win = M2_win.Ri.sel(layer=ri_layer)
-        ri_arr[i] = ri_win.median().where(enough(ri_win)).values
+            # median, since M2 clips Ri at +-10
+            ri_win = M2_win.Ri.sel(layer=ri_layer)
+            ri_arr[i] = ri_win.median().where(enough(ri_win)).values
         
-    print(f"{f} loaded")
+        print(f"{f} loaded")
 
-t_dd = np.array(t_dd)
-Ri = xr.DataArray(ri_arr, dims=['time'], coords={'time': t_dd})
+    DATA = xr.Dataset(coords={'time': np.array(t_dd), 'height_dd': z_agl_dd, 'height': heights_m2_all})
+    DATA['WS_dd']        = (['time', 'height_dd'], ws_dd_arr)
+    DATA['WD_dd']        = (['time', 'height_dd'], wd_dd_arr)
+    DATA['WS_dd_interp'] = (['time', 'height'], ws_dd_interp_arr)
+    DATA['WD_dd_interp'] = (['time', 'height'], wd_dd_interp_arr)
+    DATA['WS_m2']        = (['time', 'height'], ws_m2_arr)
+    DATA['WD_m2']        = (['time', 'height'], wd_m2_arr)
+    DATA['Ri']           = (['time'], ri_arr)
+    DATA['WS_m2_1min']   = M2.WS.rename({'time': 'time_1min'})
+    DATA['WD_m2_1min']   = M2.WD.rename({'time': 'time_1min'})
+    DATA.attrs = {'source_dd': source_dd, 'source_m2': source_m2, 'n_files': n_files,
+                  'min_samples': min_samples, 'ri_layer': ri_layer}
+    DATA.drop_encoding().to_netcdf(path_data)
+    print(f"Data saved to {path_data}")
+else:
+    DATA = xr.open_dataset(path_data).load()
+    DATA.close()
+    print(f"Data loaded from {path_data}")
 
-# Build xarrays — two coordinate systems
-coords_dd = {'time': t_dd, 'height': z_agl_dd}
-coords_m2 = {'time': t_dd, 'height': heights_m2_all}
+#%% Data for plots
+WS_dd        = DATA.WS_dd
+WS_dd_interp = DATA.WS_dd_interp
+WD_dd_interp = DATA.WD_dd_interp
+WS_m2        = DATA.WS_m2
+WD_m2        = DATA.WD_m2
+Ri           = DATA.Ri
+M2           = xr.Dataset({'WS': DATA.WS_m2_1min, 'WD': DATA.WD_m2_1min}).rename({'time_1min': 'time'})
 
-WS_dd        = xr.DataArray(ws_dd_arr,        dims=['time', 'height'], coords=coords_dd)
-WD_dd        = xr.DataArray(wd_dd_arr,        dims=['time', 'height'], coords=coords_dd)
-WS_dd_interp = xr.DataArray(ws_dd_interp_arr, dims=['time', 'height'], coords=coords_m2)
-WD_dd_interp = xr.DataArray(wd_dd_interp_arr, dims=['time', 'height'], coords=coords_m2)
-WS_m2        = xr.DataArray(ws_m2_arr,        dims=['time', 'height'], coords=coords_m2)
-WD_m2        = xr.DataArray(wd_m2_arr,        dims=['time', 'height'], coords=coords_m2)
-
-hours_of_day = np.array([(pd.Timestamp(t).hour - utc_offset) % 24 for t in t_dd])
-both_valid   = (WS_dd_interp.notnull().any('height').values &
-                WS_m2.notnull().any('height').values)
+z_agl_dd       = DATA.height_dd.values
+heights_m2_all = DATA.height.values
 
 #%% Plot 1 — Scan-averaged time series at each M2 height
 
@@ -264,13 +279,11 @@ fig_r.tight_layout()
 fig_r.savefig(os.path.join(cd, 'figures', 'validate_DD_M2', 'linear_regression.png'),
               dpi=300, bbox_inches='tight')
 
-#%% Plot 3 — avg_hours-averaged vertical U profiles side by side (time history)
+#%% Plot 3 — U profiles by season, wind sector and stability (bulk Richardson number 2–50 m)
 
-WS_dd_mat = WS_dd.values.copy()
-WS_m2_mat = WS_m2.values.copy()
-WS_dd_mat[~both_valid] = np.nan
-WS_m2_mat[~both_valid] = np.nan
-valid_z = np.isfinite(z_agl_dd) & (z_agl_dd >= 0)
+# same scans for lidar and M2 at all heights
+paired  = (WS_dd_interp.notnull() & WS_m2.notnull()).sel(height=h_pair).all('height').values
+valid_z = z_agl_dd >= 0
 
 def mean_ci_min(f):
     if np.isfinite(f).sum() < min_samples:
@@ -278,70 +291,48 @@ def mean_ci_min(f):
     return utl.mean_ci(f, max_ci)
 
 def binned_profiles(mask):
-    dd = np.array([mean_ci_min(WS_dd_mat[mask, k]) for k in range(n_dd)]).T
-    m2 = np.array([mean_ci_min(WS_m2_mat[mask, k]) for k in range(n_m2)]).T
-    return dd, m2
+    return [np.array([mean_ci_min(ws) for ws in da.values[mask].T]).T for da in (WS_dd, WS_m2)]
 
-def plot_profile(ax, dd, m2, dx=0, color_dd='b', color_m2='k', label=None):
-    valid = valid_z & np.isfinite(dd[0])
-    ax.fill_betweenx(z_agl_dd[valid], dd[1][valid] + dx, dd[2][valid] + dx,
-                     color=color_dd, alpha=0.2, zorder=1)
-    ax.plot(dd[0][valid] + dx, z_agl_dd[valid], color=color_dd, lw=1.5, zorder=2, label=label)
+def plot_profile(ax, dd, m2, color, label=None):
+    ok = valid_z & np.isfinite(dd[0])
+    ax.fill_betweenx(z_agl_dd[ok], dd[1][ok], dd[2][ok], color=color, alpha=0.2, zorder=1)
+    ax.plot(dd[0][ok], z_agl_dd[ok], color=color, lw=1.5, zorder=2, label=label)
     ok = np.isfinite(m2[0])
-    ax.errorbar(m2[0][ok] + dx, heights_m2_all[ok],
+    ax.errorbar(m2[0][ok], heights_m2_all[ok],
                 xerr=[m2[0][ok] - m2[1][ok], m2[2][ok] - m2[0][ok]],
-                fmt='o', color=color_m2, ms=5, mec='k', mew=0.5,
+                fmt='o', color=color, ms=5, mec='k', mew=0.5,
                 elinewidth=1, capsize=2, zorder=3)
 
-bin_hour    = hours_of_day // avg_hours
-unique_bins = np.unique(bin_hour[both_valid])
-prof_hour   = {b: binned_profiles(bin_hour == b) for b in unique_bins}
+seasons = ['DJF', 'MAM', 'JJA', 'SON']
+sectors = ['N', 'E', 'S', 'W']
+classes = {'Unstable ($Ri_b<0$)': (Ri.values < 0, 'r'),
+           'Stable ($Ri_b>0$)':   (Ri.values > 0, 'b')}
 
-# gap so that no two profiles (with CI) overlap
-lo_all = np.nanmin([np.nanmin(np.where(np.isfinite(p[0]), p[1], np.nan)) for dd, m2 in prof_hour.values() for p in (dd, m2)])
-hi_all = np.nanmax([np.nanmax(np.where(np.isfinite(p[0]), p[2], np.nan)) for dd, m2 in prof_hour.values() for p in (dd, m2)])
-gap = 1.2 * (hi_all - lo_all)
+season = DATA.time.dt.season.values
+wd_ref = WD_m2.sel(height=h_sector).values
 
-fig_p, ax_p = plt.subplots(figsize=(18, 6))
-for k, b in enumerate(unique_bins):
-    dd, m2 = prof_hour[b]
-    plot_profile(ax_p, dd, m2, dx=k * gap - lo_all,
-                 label=('Lidar', None)[k > 0])
-
-ax_p.set_xticks(np.arange(len(unique_bins)) * gap + (hi_all - lo_all) / 2,
-                [f'{b * avg_hours:02d}' for b in unique_bins])
-ax_p.add_artist(AnchoredSizeBar(ax_p.transData, 5, r'5 m s$^{-1}$', 'upper left',
-                                pad=0.5, frameon=True, size_vertical=2))
-ax_p.plot([], [], 'o', color='k', mec='k', label='M2')
-ax_p.set_xlim(-0.1 * gap, len(unique_bins) * gap)
-ax_p.set_xlabel('Hour of day (MST)')
-ax_p.set_ylabel('Height AGL [m]')
-ax_p.grid(alpha=0.3, axis='y')
-ax_p.legend(fontsize=10, loc='upper right')
-fig_p.tight_layout()
-fig_p.savefig(os.path.join(cd, 'figures', 'validate_DD_M2', 'WS_profiles_avgourly.png'),
-              dpi=300, bbox_inches='tight')
-
-#%% Plot 4 — monthly U profiles by stability (bulk Richardson number 2–50 m)
-
-month    = pd.DatetimeIndex(t_dd).to_period('M')
-months   = month[both_valid].unique().sort_values()
-classes  = {'Unstable ($Ri_b<0$)': (Ri.values < 0, 'r'),
-            'Stable ($Ri_b>0$)':   (Ri.values > 0, 'b')}
-
-fig_s, axes_s = plt.subplots(1, len(months), figsize=(4 * len(months), 6), sharex=True, sharey=True, squeeze=False)
-for ax, m in zip(axes_s[0], months):
-    for name, (cls, c) in classes.items():
-        mask = (month == m) & cls & both_valid
-        if mask.sum() == 0:
-            continue
-        dd, m2 = binned_profiles(mask)
-        plot_profile(ax, dd, m2, color_dd=c, color_m2=c, label=f'{name}, N={mask.sum()}')
-    ax.set_title(m.strftime('%b %Y'))
+fig_s, axes_s = plt.subplots(len(seasons), len(sectors), figsize=(16, 18), sharex=True, sharey=True)
+for i, s in enumerate(seasons):
+    for j, sector in enumerate(sectors):
+        ax = axes_s[i, j]
+        in_sector = np.abs((wd_ref - 90 * j + 180) % 360 - 180) <= 45
+        for name, (cls, c) in classes.items():
+            mask = (season == s) & in_sector & cls & paired
+            if mask.sum() == 0:
+                continue
+            dd, m2 = binned_profiles(mask)
+            plot_profile(ax, dd, m2, c, label=f'{name}, N={mask.sum()}')
+        ax.set_title(f'{s}, {sector}')
+        ax.grid(alpha=0.3)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=9, loc='upper left')
+        else:
+            ax.text(0.5, 0.5, 'No valid data', transform=ax.transAxes,
+                    ha='center', va='center', fontsize=12, color='red')
+for ax in axes_s[-1]:
     ax.set_xlabel(r'$U$ [m s$^{-1}$]')
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=9, loc='upper left')
-axes_s[0, 0].set_ylabel('Height AGL [m]')
+for ax in axes_s[:, 0]:
+    ax.set_ylabel('Height AGL [m]')
 fig_s.tight_layout()
-fig_s.savefig(os.path.join(cd, 'figures', 'validate_DD_M2', 'WS_profiles_monthly_stability.png'),
+fig_s.savefig(os.path.join(cd, 'figures', 'validate_DD_M2', 'WS_profiles_season_sector_stability.png'),
               dpi=300, bbox_inches='tight')
