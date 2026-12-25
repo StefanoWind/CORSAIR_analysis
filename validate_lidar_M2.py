@@ -335,11 +335,11 @@ season = DATA.time.dt.season.values
 wd_ref = WD_m2.sel(height=h_sector).values
 in_sector = {s: np.abs((wd_ref - 90 * j + 180) % 360 - 180) <= 45 for j, s in enumerate(sectors)}
 
-prof_cfg = [('WS', (WS_dd, WS_m2), paired,    max_ci,    r'$U$ [m s$^{-1}$]',     True),
-            ('WD', (WD_dd, WD_m2), paired_wd, max_ci_wd, r'$\gamma$ [$^\circ$]', 'col')]
+prof_cfg = [('WS', (WS_dd, WS_m2), paired,    max_ci,    r'$U$ [m s$^{-1}$]'),
+            ('WD', (WD_dd, WD_m2), paired_wd, max_ci_wd, r'$\gamma$ [$^\circ$]')]
 
-for varname, das, pair, ci, xlabel, sharex in prof_cfg:
-    fig_s, axes_s = plt.subplots(len(seasons), len(sectors), figsize=(16, 18), sharex=sharex, sharey=True)
+for varname, das, pair, ci, xlabel in prof_cfg:
+    fig_s, axes_s = plt.subplots(len(seasons), len(sectors), figsize=(16, 18), sharex=True, sharey=True)
     for i, s in enumerate(seasons):
         for j, sector in enumerate(sectors):
             ax = axes_s[i, j]
@@ -348,8 +348,10 @@ for varname, das, pair, ci, xlabel, sharex in prof_cfg:
                 if mask.sum() == 0:
                     continue
                 dd, m2 = binned_profiles(das, mask, ci, 90 * j if varname == 'WD' else None)
-                plot_profile(ax, dd, m2, c)
-                ax.text(0.03, 0.97 - 0.07 * k, f'N = {mask.sum()}', color=c, transform=ax.transAxes,
+                # direction repeated every 360 deg, so that N profiles show at both ends of the axis
+                for shift in ([-360, 0, 360] if varname == 'WD' else [0]):
+                    plot_profile(ax, dd + shift, m2 + shift, c)
+                ax.text(0.54 if varname == 'WD' else 0.03, 0.97 - 0.07 * k, f'N = {mask.sum()}', color=c, transform=ax.transAxes,
                         ha='left', va='top', fontsize=12)
             ax.set_title(f'{s}, {sector}')
             ax.grid(alpha=1)
@@ -358,11 +360,12 @@ for varname, das, pair, ci, xlabel, sharex in prof_cfg:
                         ha='center', va='center', fontsize=12, color='red')
     for name, (_, c) in classes.items():
         axes_s[0, 0].plot([], [], color=c, lw=1.5, label=name)
-    axes_s[0, 0].legend(fontsize=11, loc='lower right')
+    axes_s[0, 0].legend(fontsize=11, loc='lower center' if varname == 'WD' else 'lower right')
     for ax in axes_s[-1]:
         ax.set_xlabel(xlabel)
         if varname == 'WD':
-            ax.xaxis.set_major_formatter(lambda x, pos: f'{x % 360:.0f}')
+            ax.set_xlim([0, 360])
+            ax.set_xticks(np.arange(0, 361, 90))
     for ax in axes_s[:, 0]:
         ax.set_ylabel('Height AGL [m]')
     fig_s.tight_layout()

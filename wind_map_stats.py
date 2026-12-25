@@ -183,8 +183,8 @@ for wd_center in np.arange(0, 360, wd_width):
     Comp['sigma_WD'] = xr.DataArray(sigma_WD_comp, dims=dims, coords=coords)
     Comp.attrs['start_time'] = t_starts[sel][0]
     Comp.attrs['end_time']   = t_ends[sel][-1]
-    Comp.attrs['site1']      = attrs0['site1']
-    Comp.attrs['site2']      = attrs0['site2']
+    # Comp.attrs['site1']      = attrs0['site1']
+    # Comp.attrs['site2']      = attrs0['site2']
     Comp.attrs['origin_lat'] = attrs0['origin_lat']
     Comp.attrs['origin_lon'] = attrs0['origin_lon']
 
