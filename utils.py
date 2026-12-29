@@ -651,6 +651,8 @@ def plot_wind_map(Data,
             #decorations
             plt.xlim([Data.x.min(),Data.x.max()])
             plt.ylim([Data.y.min(),Data.y.max()])
+            plt.xticks(np.arange(np.ceil(Data.x.values.min()/250)*250,Data.x.values.max()+1,250))
+            plt.yticks(np.arange(np.ceil(Data.y.values.min()/250)*250,Data.y.values.max()+1,250))
             
             plt.grid(alpha=0.5)
             ax.set_aspect('equal')

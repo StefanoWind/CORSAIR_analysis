@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 Composite normalized wind speed maps from dual-Doppler scans at one height, with
-one subplot per wind direction sector. One figure per stability class (all seasons)
-and one per season (all stabilities). Scans are selected by volume-average WS range,
+one subplot per wind direction sector. One figure per stability class, one per season,
+and one per M2 wind speed bin. Scans are selected by volume-average WS range,
 WD, and spatial uniformity criteria. WS (and U, V) are normalized by each scan's
 volume average before compositing.
 """
@@ -48,6 +48,8 @@ ncols        = 4         # number of subplot columns
 markers      = {'Wind turbine': utl.three_point_star(), 'Met tower': '^'}
 utc_offset   = 7         # M2 timestamps are MST = UTC-7
 ri_layer     = '2-50m'   # M2 layer of the bulk Richardson number
+height_ws_m2 = 50        # [m] M2 height of the wind speed used for the bins
+ws_bins_m2   = [0, 5, 10, np.inf]  # [m/s] edges of the M2 wind speed bins
 min_samples  = 10        # minimum number of valid M2 samples per scan
 
 #%% Load scans: volume statistics and normalized velocity at the selected height
@@ -63,8 +65,11 @@ ds0.close()
 iz = np.abs(z - height_plot).argmin()
 
 M2 = xr.open_dataset(source_m2)
+M2['time'] = M2.time + np.timedelta64(utc_offset, 'h')
 Ri_1min = M2.Ri.sel(layer=ri_layer).load()
-Ri_1min['time'] = Ri_1min.time + np.timedelta64(utc_offset, 'h')
+WS_1min = M2.WS.sel(height=height_ws_m2).load()
+WD_1min = M2.WD.sel(height=height_ws_m2).load()
+UV_1min = xr.concat([-WS_1min * np.sin(np.radians(WD_1min)), -WS_1min * np.cos(np.radians(WD_1min))], dim='comp')
 M2.close()
 
 ws_avgs  = np.full(n_files, np.nan)
@@ -72,6 +77,7 @@ wd_avgs  = np.full(n_files, np.nan)
 ws_stds  = np.full(n_files, np.nan)
 wd_stds  = np.full(n_files, np.nan)
 ri       = np.full(n_files, np.nan)
+ws_m2    = np.full(n_files, np.nan)
 t_mid    = []
 U_stack  = np.full((n_files, len(x), len(y)), np.nan)
 V_stack  = np.full((n_files, len(x), len(y)), np.nan)
@@ -88,6 +94,11 @@ for i, f in enumerate(files):
     ri_win = Ri_1min.sel(time=slice(t_start, t_end))
     if ri_win.count() >= min_samples:
         ri[i] = ri_win.median()
+
+    # vector average, as in validate_lidar_M2
+    uv_win = UV_1min.sel(time=slice(t_start, t_end))
+    if uv_win.isel(comp=0).count() >= min_samples:
+        ws_m2[i] = np.sqrt((uv_win.mean('time')**2).sum('comp'))
 
     qc = ds.where(ds.sigma_WS < max_sigma_ws).where(ds.sigma_WD < max_sigma_wd)
     ws = qc['WS'].values.ravel()
@@ -115,7 +126,7 @@ for i, f in enumerate(files):
     V_stack[i]  = np.where(good, lev['V'].values / ws_avgs[i], np.nan)
     WS_stack[i] = np.where(good, ws_norm, np.nan)
 
-print(f"{n_files} lidar files loaded, {np.isfinite(ri).sum()} with valid Ri")
+print(f"{n_files} lidar files loaded, {np.isfinite(ri).sum()} with valid Ri, {np.isfinite(ws_m2).sum()} with valid M2 wind speed")
 
 #%% Selections
 
@@ -130,6 +141,9 @@ season = pd.DatetimeIndex(t_mid).to_series().to_xarray().dt.season.values
 cases = {'unstable': (r'Unstable ($Ri_b\leq0$)', ri <= 0),
          'stable':   (r'Stable ($Ri_b>0$)',      ri > 0)}
 cases.update({s: (s, season == s) for s in ['DJF', 'MAM', 'JJA', 'SON']})
+for lo, hi in zip(ws_bins_m2[:-1], ws_bins_m2[1:]):
+    label = fr'$\geq$ {lo:g}' if np.isinf(hi) else f'{lo:g}-{hi:g}'
+    cases[f'M2_ws_{lo:g}-{hi:g}'] = (fr'$U$ from M2 at {height_ws_m2} m {label} m s$^{{-1}}$', (ws_m2 >= lo) & (ws_m2 < hi))
 
 #%% Layout and topography in local (lidar-origin) coordinates
 
@@ -187,7 +201,9 @@ for case, (title, in_case) in cases.items():
         ax.set_title(fr'${(wd_center - wd_width / 2) % 360:.0f}-{wd_center + wd_width / 2:.0f}^\circ$, N = {sel.sum()}')
         ax.set_xlim(x.min(), x.max())
         ax.set_ylim(y.min(), y.max())
-        ax.set_xticks(np.arange(x.min(), x.max() + 1, 500))
+        ax.set_xticks(np.arange(np.ceil(x.min() / 250) * 250, x.max() + 1, 250))
+        ax.set_yticks(np.arange(np.ceil(y.min() / 250) * 250, y.max() + 1, 250))
+        ax.tick_params(axis='x', rotation=45)
         ax.set_aspect('equal')
         ax.grid(alpha=0.5)
 
@@ -200,7 +216,7 @@ for case, (title, in_case) in cases.items():
     cmap = matplotlib.colormaps['coolwarm']
     norm = matplotlib.colors.BoundaryNorm(levels, cmap.N, extend='both')
     fig.colorbar(matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, pad=0.01,
-                 label='Wind speed normalized by scan average')
+                 label=r'$U_{norm}$')
     fig.suptitle(f'{title}, $z$ = {z[iz]:g} m')
     fig.savefig(os.path.join(save_dir, f'WS_map_{z[iz]:.0f}m_{case}.png'), dpi=200)
     plt.close(fig)
