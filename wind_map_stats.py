@@ -2,7 +2,7 @@
 """
 Composite normalized wind speed maps from dual-Doppler scans at one height, with
 one subplot per wind direction sector. One figure per stability class, one per season,
-and one per M2 wind speed bin. Scans are selected by volume-average WS range,
+and one per M2 wind speed percentile class. Scans are selected by volume-average WS range,
 WD, and spatial uniformity criteria. WS (and U, V) are normalized by each scan's
 volume average before compositing.
 """
@@ -48,8 +48,8 @@ ncols        = 4         # number of subplot columns
 markers      = {'Wind turbine': utl.three_point_star(), 'Met tower': '^'}
 utc_offset   = 7         # M2 timestamps are MST = UTC-7
 ri_layer     = '2-50m'   # M2 layer of the bulk Richardson number
-height_ws_m2 = 50        # [m] M2 height of the wind speed used for the bins
-ws_bins_m2   = [0, 5, 10, np.inf]  # [m/s] edges of the M2 wind speed bins
+height_ws_m2 = 50        # [m] M2 height of the wind speed used for the classes
+ws_pct_m2    = [0, 33.3, 66.6, 100]  # [%] percentile edges of the M2 wind speed classes
 min_samples  = 10        # minimum number of valid M2 samples per scan
 
 #%% Load scans: volume statistics and normalized velocity at the selected height
@@ -141,9 +141,15 @@ season = pd.DatetimeIndex(t_mid).to_series().to_xarray().dt.season.values
 cases = {'unstable': (r'Unstable ($Ri_b\leq0$)', ri <= 0),
          'stable':   (r'Stable ($Ri_b>0$)',      ri > 0)}
 cases.update({s: (s, season == s) for s in ['DJF', 'MAM', 'JJA', 'SON']})
-for lo, hi in zip(ws_bins_m2[:-1], ws_bins_m2[1:]):
-    label = fr'$\geq$ {lo:g}' if np.isinf(hi) else f'{lo:g}-{hi:g}'
-    cases[f'M2_ws_{lo:g}-{hi:g}'] = (fr'$U$ from M2 at {height_ws_m2} m {label} m s$^{{-1}}$', (ws_m2 >= lo) & (ws_m2 < hi))
+
+# percentiles over the selected scans, so that the classes have similar size
+ws_edges_m2 = np.nanpercentile(ws_m2[uniform], ws_pct_m2)
+for i in range(len(ws_pct_m2) - 1):
+    p_lo, p_hi = ws_pct_m2[i], ws_pct_m2[i + 1]
+    lo, hi     = ws_edges_m2[i], ws_edges_m2[i + 1]
+    below_hi   = ws_m2 <= hi if p_hi == 100 else ws_m2 < hi
+    cases[f'M2_ws_p{p_lo:g}-{p_hi:g}'] = (fr'$U$ from M2 at {height_ws_m2} m {lo:.1f}-{hi:.1f} m s$^{{-1}}$ ({p_lo:g}-{p_hi:g} percentile)',
+                                         (ws_m2 >= lo) & below_hi)
 
 #%% Layout and topography in local (lidar-origin) coordinates
 
